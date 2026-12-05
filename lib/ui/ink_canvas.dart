@@ -677,3 +677,34 @@ Color inkOnScreen(Color c, bool dark) {
   }
   return c;
 }
+
+/// Read-only view of a drawing, e.g. an older version in the time machine.
+class InkPreview extends StatelessWidget {
+  const InkPreview({super.key, required this.drawing});
+  final InkDrawing drawing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return LayoutBuilder(builder: (context, box) {
+      final scale = box.maxWidth / InkDrawing.pageWidth;
+      final height =
+          math.max(box.maxHeight, drawing.bottom * scale + 48);
+      return SingleChildScrollView(
+        child: SizedBox(
+          width: box.maxWidth,
+          height: height,
+          child: CustomPaint(
+            painter: _PaperPainter(
+              strokes: drawing.strokes,
+              revision: 0,
+              scale: scale,
+              lineColor: theme.colorScheme.outlineVariant.withAlpha(90),
+              dark: theme.brightness == Brightness.dark,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}

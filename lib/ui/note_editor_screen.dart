@@ -12,6 +12,7 @@ import '../data/models.dart';
 import '../data/note_repository.dart';
 import 'folder_dialogs.dart';
 import 'ink_canvas.dart';
+import 'note_history_screen.dart';
 import 'note_links.dart';
 import 'rich_text_toolbar.dart';
 import 'stylus_text_selection.dart';
@@ -111,6 +112,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     if (note == null || note.hlc == _shownHlc) return;
     if (note.deviceId == _myDeviceId) return;
     if (_saveTimer?.isActive ?? false) return;
+    _showNote(note);
+  }
+
+  /// Replaces what the editor shows with [note], keeping the cursor nearby.
+  void _showNote(Note note) {
     _shownHlc = note.hlc;
     _applyingRemote = true;
     try {
@@ -140,6 +146,18 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     } finally {
       _applyingRemote = false;
     }
+  }
+
+  /// Opens the time machine; a version picked there replaces the editor's
+  /// contents.
+  Future<void> _openHistory() async {
+    _editorFocus.unfocus();
+    await _save();
+    if (!mounted) return;
+    final restored = await Navigator.of(context).push<Note>(MaterialPageRoute(
+      builder: (_) => NoteHistoryScreen(noteId: widget.noteId),
+    ));
+    if (restored != null && mounted) _showNote(restored);
   }
 
   void _onInkChanged() {
@@ -314,6 +332,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 icon: Icon(
                     _handwriting ? Icons.keyboard_outlined : Icons.draw_outlined),
                 onPressed: () => _setHandwriting(!_handwriting),
+              ),
+              IconButton(
+                tooltip: '메모 타임머신 (지난 버전)',
+                icon: const Icon(Icons.history),
+                onPressed: _openHistory,
               ),
               if (note != null)
                 IconButton(
