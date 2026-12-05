@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../capsule/capsule_ui.dart';
 import '../data/models.dart';
 import 'folder_dialogs.dart';
 import 'import_flow.dart';
@@ -102,8 +103,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final scope = AppScope.of(context);
     return ListenableBuilder(
-      listenable:
-          Listenable.merge([scope.repo, scope.settings, scope.attachments]),
+      listenable: Listenable.merge([
+        scope.repo,
+        scope.settings,
+        scope.attachments,
+        ?CapsuleScope.maybeOf(context)?.capsules,
+      ]),
       builder: (context, _) {
         final repo = scope.repo;
         final library = scope.settings.libraryEnabled;
@@ -113,20 +118,34 @@ class _HomeScreenState extends State<HomeScreen> {
             (filter is FolderNotes && repo.folder(filter.folderId) == null)) {
           filter = const AllNotes();
         }
-        final notes = switch (filter) {
+        final query = _searchController.text.trim().toLowerCase();
+        final capsules = CapsuleScope.maybeOf(context)?.capsules;
+        final found = switch (filter) {
           AllNotes() => repo.notes(query: _searchController.text),
           UnfiledNotes() =>
             repo.notes(unfiledOnly: true, query: _searchController.text),
           FolderNotes(:final folderId) =>
             repo.notes(folderId: folderId, query: _searchController.text),
         };
+        // A sealed capsule's text stays hidden: search matches its title only.
+        final notes = query.isEmpty || capsules == null
+            ? found
+            : [
+                for (final n in found)
+                  if (!capsules.isSealed(n.id) ||
+                      n.title.toLowerCase().contains(query))
+                    n,
+              ];
         final title = switch (filter) {
           AllNotes() => library ? '모든 메모' : '메모',
           UnfiledNotes() => '폴더 없음',
           FolderNotes(:final folderId) => repo.folder(folderId)!.name,
         };
 
-        return Scaffold(
+        // Opens due time capsules and says so, on any screen.
+        return CapsuleWatcher(
+          onOpenNote: _open,
+          child: Scaffold(
           appBar: AppBar(
             title: _searching
                 ? TextField(
@@ -222,6 +241,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
           ),
+        ),
         );
       },
     );
@@ -229,12 +249,17 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 Future<void> openNote(BuildContext context, String id,
-        {bool handwriting = false}) =>
-    Navigator.of(context).push(
-      MaterialPageRoute(
-          builder: (_) =>
-              NoteEditorScreen(noteId: id, startInHandwriting: handwriting)),
-    );
+    {bool handwriting = false}) {
+  Route<void> editor() => MaterialPageRoute(
+      builder: (_) =>
+          NoteEditorScreen(noteId: id, startInHandwriting: handwriting));
+  // A sealed time capsule shows when it opens instead of its content.
+  if (isSealedNote(context, id)) {
+    return Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => SealedCapsuleScreen(noteId: id, openEditor: editor)));
+  }
+  return Navigator.of(context).push(editor());
+}
 
 class _EmptyState extends StatelessWidget {
   const _EmptyState({required this.searching});
@@ -266,6 +291,10 @@ class _NoteTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final capsule = CapsuleScope.maybeOf(context)?.capsules.capsule(note.id);
+    if (capsule != null && capsule.sealed) {
+      return _SealedTile(note: note, condition: capsule.conditionText);
+    }
     final hasVoice = AppScope.of(context).attachments.hasAny(note.id);
     final lines = note.plainText.trim().split('\n');
     final title = note.title.trim().isNotEmpty
@@ -300,10 +329,13 @@ class _NoteTile extends StatelessWidget {
                     ?.copyWith(color: theme.colorScheme.outline)),
           ],
         ),
-        trailing: note.pinned || note.ink.isNotEmpty || hasVoice
+        trailing: note.pinned || note.ink.isNotEmpty || hasVoice || capsule != null
             ? Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (capsule != null)
+                    Icon(Icons.hourglass_bottom,
+                        size: 18, color: theme.colorScheme.outline),
                   if (hasVoice)
                     Icon(Icons.mic_none,
                         size: 18, color: theme.colorScheme.outline),
@@ -315,6 +347,37 @@ class _NoteTile extends StatelessWidget {
                         size: 18, color: theme.colorScheme.primary),
                 ],
               )
+            : null,
+        onTap: () => openNote(context, note.id),
+        onLongPress: () => _showNoteActions(context, note),
+      ),
+    );
+  }
+}
+
+/// A sealed time capsule: title (if any) and when it opens, never content.
+class _SealedTile extends StatelessWidget {
+  const _SealedTile({required this.note, required this.condition});
+  final Note note;
+  final String condition;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final title = note.title.trim();
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+        leading: Icon(Icons.hourglass_top, color: theme.colorScheme.primary),
+        title: Text(title.isEmpty ? '시간 캡슐' : title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text('봉인됨 · $condition에 열려요',
+            maxLines: 2, overflow: TextOverflow.ellipsis),
+        trailing: note.pinned
+            ? Icon(Icons.push_pin, size: 18, color: theme.colorScheme.primary)
             : null,
         onTap: () => openNote(context, note.id),
         onLongPress: () => _showNoteActions(context, note),

@@ -7,6 +7,7 @@ import 'package:flutter_quill/flutter_quill.dart';
 import '../app_scope.dart';
 import '../audio/transcriber.dart';
 import '../audio/voice_playback.dart';
+import '../capsule/capsule_ui.dart';
 import '../data/attachment_repository.dart';
 import '../data/ink.dart';
 import '../data/models.dart';
@@ -331,6 +332,25 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _scheduleSave();
   }
 
+  // ---- Time capsule ---------------------------------------------------------
+
+  /// Saves, seals the note until a date/place, and leaves the editor.
+  Future<void> _sealAsCapsule() async {
+    _editorFocus.unfocus();
+    await _save();
+    if (!mounted) return;
+    final note = _repo.note(widget.noteId);
+    if (note == null ||
+        (note.isEmpty && !_attachments.hasAny(widget.noteId))) {
+      _snack('빈 메모는 봉인할 수 없습니다. 먼저 내용을 적어 주세요.');
+      return;
+    }
+    if (await showSealCapsuleSheet(context, widget.noteId) && mounted) {
+      Navigator.of(context).pop();
+      _snack('봉인했어요. 열릴 때까지 모든 기기에서 내용이 가려집니다.');
+    }
+  }
+
   @override
   void dispose() {
     _repo.removeListener(_onRepoChanged);
@@ -390,6 +410,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                   onPressed: () =>
                       _repo.updateNote(widget.noteId, pinned: !note.pinned),
                 ),
+              if (CapsuleScope.maybeOf(context) != null)
+                IconButton(
+                  tooltip: '시간 캡슐로 봉인',
+                  icon: const Icon(Icons.hourglass_empty),
+                  onPressed: _sealAsCapsule,
+                ),
               IconButton(
                 tooltip: '삭제',
                 icon: const Icon(Icons.delete_outline),
@@ -420,6 +446,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                     onSubmitted: (_) => _editorFocus.requestFocus(),
                   ),
                 ),
+                OpenedCapsuleBanner(noteId: widget.noteId),
                 if (_recording case final r?)
                   // Back while recording: stop and keep it, then leave.
                   PopScope(
