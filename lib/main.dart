@@ -7,9 +7,12 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'app_scope.dart';
 import 'audio/transcriber.dart';
+import 'capsule/capsule_ui.dart';
 import 'data/attachment_repository.dart';
+import 'data/capsule_repository.dart';
 import 'data/database.dart';
 import 'data/note_repository.dart';
+import 'data/schema.dart';
 import 'data/settings_store.dart';
 import 'import/import_channel.dart';
 import 'security/app_lock.dart';
@@ -24,6 +27,7 @@ Future<void> main() async {
   final support = await getApplicationSupportDirectory();
   final attachments = await AttachmentRepository.load(
       db, settings, repo, Directory(p.join(support.path, 'attachments')));
+  final capsules = await CapsuleRepository.load(db, settings, repo);
   final lock = AppLock(settings);
   final sync = SyncService(
     store: SyncStore(db, settings.deviceId),
@@ -34,6 +38,8 @@ Future<void> main() async {
   // Voice memo rows that arrive from another device.
   sync.remoteChanges.listen((tables) {
     if (tables.contains(SyncStore.attachmentsTable)) attachments.reload();
+    // Time capsules sealed or opened on another device.
+    if (tables.contains(capsulesTable)) capsules.reload();
   });
   // Networking starts in the background; the notes are usable right away.
   sync.start();
@@ -45,6 +51,6 @@ Future<void> main() async {
     attachments: attachments,
     voice: Transcriber(),
     importer: ImportChannel(),
-    child: const NoteApp(),
+    child: CapsuleScope(capsules: capsules, child: const NoteApp()),
   ));
 }

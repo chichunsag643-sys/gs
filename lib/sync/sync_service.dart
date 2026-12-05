@@ -99,20 +99,25 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     repo.removeListener(_onLocalChange);
     settings.removeListener(_onSettingsChanged);
+    _debounce?.cancel();
+    _periodic?.cancel();
+    // Let a sync that is already running finish before the database closes.
+    await Future.wait(_running.toList());
     await _stopNetwork();
-    // A sync already under way still reads and writes the database; let it
-    // finish so the database can be closed safely after this returns.
-    while (_inFlight.isNotEmpty) {
-      await Future.wait(_inFlight.toList()).catchError((_) => const <void>[]);
-    }
     await _remoteChanges.close();
     super.dispose();
   }
 
-  bool get _active => paired && settings.syncEnabled;
+  bool get _active => !_disposed && paired && settings.syncEnabled;
+
+  bool _disposed = false;
+
+  /// Syncs in progress, so [dispose] can wait for them.
+  final Set<Future<void>> _running = {};
 
   /// Starts or stops networking to match the settings.
   Future<void> _applyState() async {
@@ -468,15 +473,16 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// With [onlyIfPending], peers that already have all our changes are
   /// skipped (used right after a local edit).
-  Future<void> syncAll({bool onlyIfPending = false}) {
-    if (!_active) return Future.value();
+  Future<void> syncAll({bool onlyIfPending = false}) async {
+    if (!_active) return;
     final run = _syncAll(onlyIfPending);
-    _inFlight.add(run);
-    return run.whenComplete(() => _inFlight.remove(run));
+    _running.add(run);
+    try {
+      await run;
+    } finally {
+      _running.remove(run);
+    }
   }
-
-  /// Syncs started by [syncAll] that have not finished yet.
-  final Set<Future<void>> _inFlight = {};
 
   Future<void> _syncAll(bool onlyIfPending) async {
     await _refreshPeers();
