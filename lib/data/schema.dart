@@ -1,6 +1,6 @@
 import 'package:sqflite_common/sqlite_api.dart';
 
-const int schemaVersion = 4;
+const int schemaVersion = 5;
 
 /// Creates or upgrades the schema. Kept free of plugin imports so tests can
 /// run it against an in-memory database.
@@ -54,12 +54,16 @@ Future<void> createSchema(Database db, int version) async {
   _createAttachments(batch);
   await batch.commit(noResult: true);
   await _addSyncTables(db);
+  await _addCapsules(db);
 }
 
 /// Tables that sync between devices. Each gets a local `seq` (see
 /// [addSyncTracking]). A table added later calls [addSyncTracking] in its
 /// own migration.
-const syncedTables = ['folders', 'notes', 'devices', 'attachments'];
+const syncedTables = [..._syncedTablesV4, capsulesTable];
+
+/// The tables that schema v4 put under sync tracking.
+const _syncedTablesV4 = ['folders', 'notes', 'devices', 'attachments'];
 
 /// Adds a local change counter to [table].
 ///
@@ -102,7 +106,7 @@ Future<void> _addSyncTables(DatabaseExecutor db) async {
   await db.execute("ALTER TABLE devices ADD COLUMN hlc TEXT NOT NULL DEFAULT ''");
   await db.execute("ALTER TABLE devices ADD COLUMN device_id TEXT NOT NULL DEFAULT ''");
   await db.execute('ALTER TABLE devices ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
-  for (final t in syncedTables) {
+  for (final t in _syncedTablesV4) {
     await addSyncTracking(db, t);
   }
   // Local-only progress per peer (never synced).
@@ -141,6 +145,30 @@ void _createAttachments(Batch batch) {
   batch.execute('CREATE INDEX idx_attachments_note ON attachments(note_id)');
 }
 
+/// Time capsule notes (schema v5): one row per sealed note, `id` = the
+/// note's id. The note itself is unchanged; this row only says when (and/or
+/// on which Wi-Fi) it may be read. Synced, so sealing or opening a capsule
+/// on one device applies to all of them.
+const capsulesTable = 'capsules';
+
+Future<void> _addCapsules(DatabaseExecutor db) async {
+  await db.execute('''
+    CREATE TABLE $capsulesTable (
+      id TEXT PRIMARY KEY,
+      open_at INTEGER,
+      wifi_name TEXT,
+      place_label TEXT,
+      opened_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      hlc TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0
+    )''');
+  await db.execute('CREATE INDEX idx_capsules_hlc ON $capsulesTable(hlc)');
+  await addSyncTracking(db, capsulesTable);
+}
+
 Future<void> upgradeSchema(Database db, int oldVersion, int newVersion) async {
   // One `if (oldVersion < N && newVersion >= N)` block per version.
   if (oldVersion < 2) {
@@ -156,5 +184,9 @@ Future<void> upgradeSchema(Database db, int oldVersion, int newVersion) async {
   if (oldVersion < 4 && newVersion >= 4) {
     // Device-to-device sync.
     await _addSyncTables(db);
+  }
+  if (oldVersion < 5 && newVersion >= 5) {
+    // Time capsule notes.
+    await _addCapsules(db);
   }
 }
