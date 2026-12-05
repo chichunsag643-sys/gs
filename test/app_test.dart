@@ -16,6 +16,7 @@ import 'package:gs_note/security/app_lock.dart';
 import 'package:gs_note/sync/sync_service.dart';
 import 'package:gs_note/sync/sync_store.dart';
 import 'package:gs_note/ui/ink_canvas.dart';
+import 'package:gs_note/ui/note_history_screen.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -111,6 +112,94 @@ void main() {
     expect(find.text('회의 메모'), findsOneWidget);
 
     await tester.runAsync(() async {
+      // Let the editor's save on leave (note + its history) finish first.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
+  testWidgets('time machine rewinds a note and goes back to a version',
+      (tester) async {
+    late SettingsStore settings;
+    late NoteRepository repo;
+    late AttachmentRepository attachments;
+    late Database db;
+    late Directory dir;
+    late String noteId;
+    await tester.runAsync(() async {
+      db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: schemaVersion,
+          onCreate: createSchema,
+          singleInstance: false,
+        ),
+      );
+      settings = await SettingsStore.load(db);
+      repo = await NoteRepository.load(db, settings);
+      dir = await Directory.systemTemp.createTemp('gs_note_history_test');
+      attachments = await AttachmentRepository.load(db, settings, repo, dir);
+      await db.insert('devices', {
+        'id': 'mac',
+        'name': '맥북',
+        'added_at': 0,
+      });
+      final note = await repo.createNote();
+      noteId = note.id;
+      await repo.updateNote(note.id,
+          title: '장보기',
+          content: '[{"insert":"우유\\n"}]',
+          plainText: '우유');
+      final remote = repo.note(note.id)!.copyWith(
+        content: '[{"insert":"우유, 계란\\n"}]',
+        plainText: '우유, 계란',
+        updatedAt: DateTime.now(),
+        hlc: '9999999999999-0000-mac',
+        deviceId: 'mac',
+      );
+      await db.insert('notes', remote.toRow(),
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await repo.applyRemote(notes: [remote]);
+    });
+
+    await tester.pumpWidget(AppScope(
+      repo: repo,
+      settings: settings,
+      lock: AppLock(settings),
+      sync: SyncService(
+          store: SyncStore(db, settings.deviceId),
+          settings: settings,
+          repo: repo),
+      attachments: attachments,
+      voice: Transcriber(),
+      importer: ImportChannel(),
+      child: MaterialApp(home: NoteHistoryScreen(noteId: noteId)),
+    ));
+    await tester.runAsync(() => Future<void>.delayed(
+        const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+
+    // Latest version first: made on the MacBook.
+    expect(find.text('맥북에서 수정'), findsOneWidget);
+    expect(find.text('지금'), findsOneWidget);
+    expect(find.byType(Slider), findsOneWidget);
+
+    // Rewind to the first version, made on this device.
+    final slider = tester.getRect(find.byType(Slider));
+    await tester.tapAt(Offset(slider.left + 4, slider.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('${settings.deviceName} (이 기기)에서 수정'), findsOneWidget);
+
+    await tester.tap(find.text('이 버전으로 되돌리기'));
+    await tester.runAsync(() => Future<void>.delayed(
+        const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    expect(repo.note(noteId)!.plainText, '우유');
+
+    await tester.runAsync(() async {
+      expect(await repo.history.count(noteId), 3);
       await db.close();
       await dir.delete(recursive: true);
     });
