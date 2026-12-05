@@ -103,6 +103,11 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
     repo.removeListener(_onLocalChange);
     settings.removeListener(_onSettingsChanged);
     await _stopNetwork();
+    // A sync already under way still reads and writes the database; let it
+    // finish so the database can be closed safely after this returns.
+    while (_inFlight.isNotEmpty) {
+      await Future.wait(_inFlight.toList()).catchError((_) => const <void>[]);
+    }
     await _remoteChanges.close();
     super.dispose();
   }
@@ -463,8 +468,17 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// With [onlyIfPending], peers that already have all our changes are
   /// skipped (used right after a local edit).
-  Future<void> syncAll({bool onlyIfPending = false}) async {
-    if (!_active) return;
+  Future<void> syncAll({bool onlyIfPending = false}) {
+    if (!_active) return Future.value();
+    final run = _syncAll(onlyIfPending);
+    _inFlight.add(run);
+    return run.whenComplete(() => _inFlight.remove(run));
+  }
+
+  /// Syncs started by [syncAll] that have not finished yet.
+  final Set<Future<void>> _inFlight = {};
+
+  Future<void> _syncAll(bool onlyIfPending) async {
     await _refreshPeers();
     final current = await store.currentSeq();
     await Future.wait([
