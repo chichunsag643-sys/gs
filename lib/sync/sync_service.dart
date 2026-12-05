@@ -99,15 +99,25 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     repo.removeListener(_onLocalChange);
     settings.removeListener(_onSettingsChanged);
+    _debounce?.cancel();
+    _periodic?.cancel();
+    // Let a sync that is already running finish before the database closes.
+    await Future.wait(_running.toList());
     await _stopNetwork();
     await _remoteChanges.close();
     super.dispose();
   }
 
-  bool get _active => paired && settings.syncEnabled;
+  bool get _active => !_disposed && paired && settings.syncEnabled;
+
+  bool _disposed = false;
+
+  /// Syncs in progress, so [dispose] can wait for them.
+  final Set<Future<void>> _running = {};
 
   /// Starts or stops networking to match the settings.
   Future<void> _applyState() async {
@@ -465,6 +475,16 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   /// skipped (used right after a local edit).
   Future<void> syncAll({bool onlyIfPending = false}) async {
     if (!_active) return;
+    final run = _syncAll(onlyIfPending);
+    _running.add(run);
+    try {
+      await run;
+    } finally {
+      _running.remove(run);
+    }
+  }
+
+  Future<void> _syncAll(bool onlyIfPending) async {
     await _refreshPeers();
     final current = await store.currentSeq();
     await Future.wait([
