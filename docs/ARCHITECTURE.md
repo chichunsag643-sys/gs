@@ -115,6 +115,22 @@ through a pipe (`EXTRA_AUDIO_SOURCE`, segmented session), so it needs
 Android 13+. If the Korean model is missing the system is asked to download
 it. The text is appended to the note itself, so it syncs with the note.
 
+## Time capsules
+
+`capsules` (schema v5, synced): one row per sealed note, `id` = note id,
+with `open_at` and/or `wifi_name` (+ `place_label`), and `opened_at` once
+opened. The note row is untouched, so capsules don't interfere with note
+merges. `data/capsule_repository.dart` holds the rules; `capsule/` has the
+UI (`CapsuleScope`, `CapsuleWatcher` on the home screen checking on start,
+resume, every 30 s and on change) and the Android channel
+(`CapsuleChannel.kt`: Wi-Fi SSID with location permission, and an
+inexact `AlarmManager` alarm that posts a content-free "capsule opened"
+notification). The first device to see the conditions met writes
+`opened_at`, which syncs. A place-only capsule opens on *arriving*: each
+device arms it (local `meta.capsule_armed`) once it sees itself on another
+or no Wi-Fi. Devices on an older app version drop `capsules` rows and show
+the note normally.
+
 ## S Pen handwriting
 
 `notes.ink` holds the handwriting page as JSON (`data/ink.dart`): a list of
