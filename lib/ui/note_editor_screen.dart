@@ -6,6 +6,7 @@ import 'package:flutter_quill/flutter_quill.dart';
 
 import '../app_scope.dart';
 import '../audio/transcriber.dart';
+import '../audio/voice_playback.dart';
 import '../capsule/capsule_ui.dart';
 import '../data/attachment_repository.dart';
 import '../data/ink.dart';
@@ -23,7 +24,7 @@ import 'related_notes_bar.dart';
 import 'rich_text_toolbar.dart';
 import 'stylus_text_selection.dart';
 import 'voice_memo_list.dart';
-import 'voice_recorder_sheet.dart';
+import 'voice_recorder_bar.dart';
 
 /// Shared across editors so each note's words are only counted once.
 final _relatedFinder = RelatedNoteFinder();
@@ -47,6 +48,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late final QuillController _quill;
   late final TextEditingController _title;
   late final InkController _ink;
+  final _playback = VoicePlayback();
+  VoiceRecording? _recording;
   final _editorKey = GlobalKey<EditorState>();
   final _editorFocus = FocusNode();
   bool _handwriting = false;
@@ -91,7 +94,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _shownHlc = note.hlc;
     _repo.addListener(_onRepoChanged);
     _ink = InkController(InkDrawing.decode(note.ink))
-      ..addListener(_onInkChanged);
+      ..addListener(_onInkChanged)
+      ..audioStamp = _audioStamp;
     // A note that only has handwriting opens on the handwriting page.
     _handwriting = widget.startInHandwriting ||
         (note.ink.isNotEmpty && note.plainText.trim().isEmpty);
@@ -278,17 +282,72 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
 
   String? _transcribingId;
 
+  /// Strokes drawn while recording remember where in the recording they
+  /// were written.
+  ({String id, int ms})? _audioStamp() {
+    final r = _recording;
+    return r == null ? null : (id: r.id, ms: r.elapsed.inMilliseconds);
+  }
+
+  /// Starts recording in a bar at the top, leaving the note usable so the
+  /// S Pen can write along.
   Future<void> _recordVoice() async {
+    if (_recording != null) return;
     _editorFocus.unfocus();
-    final recorded = await showVoiceRecorder(context);
-    if (recorded == null || !mounted) return;
-    final attachment = await _attachments.addRecording(
-        widget.noteId, recorded.path,
-        duration: recorded.duration);
-    if (!mounted) return;
+    await _playback.stop();
+    final r = await VoiceRecording.start(
+      dir: _attachments.dir,
+      voice: _voice,
+      onError: _snack,
+    );
+    if (r == null) return;
+    if (!mounted) {
+      await r.finish(keep: false);
+      r.dispose();
+      return;
+    }
+    setState(() => _recording = r);
+  }
+
+  /// Ends the recording and attaches it. Returns the attachment, if kept.
+  Future<Attachment?> _stopRecording({required bool keep}) async {
+    final r = _recording;
+    if (r == null) return null;
+    if (mounted) setState(() => _recording = null);
+    final recorded = await r.finish(keep: keep);
+    r.dispose();
+    if (recorded == null) {
+      // Cancelled or too short: keep the writing, drop its link.
+      _ink.unlinkAudio(r.id);
+      return null;
+    }
+    return _attachments.addRecording(widget.noteId, recorded.path,
+        duration: recorded.duration, id: recorded.id);
+  }
+
+  Future<void> _finishRecording() async {
+    final attachment = await _stopRecording(keep: true);
+    if (attachment == null || !mounted) return;
     if (AppScope.of(context).settings.autoTranscribe) {
       await _transcribe(attachment);
     }
+  }
+
+  /// A finger tap on handwriting written while recording plays the
+  /// recording from just before that stroke.
+  void _playFromStroke(InkStroke s) {
+    if (_recording != null) return;
+    final a = _attachments.attachment(s.audioId!);
+    if (a == null) {
+      _snack('이 필기와 연결된 음성 메모가 삭제되었습니다.');
+      return;
+    }
+    if (!_attachments.isLocal(a.id)) {
+      _snack('이 필기의 음성은 다른 기기에 저장되어 있습니다.');
+      return;
+    }
+    _playback.seek(a.id, _attachments.audioPath(a.id), a.mime,
+        Duration(milliseconds: s.audioMs! - 1500));
   }
 
   void _snack(String text) {
@@ -384,7 +443,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   void dispose() {
     _repo.removeListener(_onRepoChanged);
     _relatedTimer?.cancel();
-    _finish();
+    if (_recording != null) {
+      // Left without stopping (e.g. app locked): keep the recording, then
+      // save. The repositories outlive this screen.
+      _stopRecording(keep: true).whenComplete(_finish);
+    } else {
+      _finish();
+    }
+    _playback.dispose();
     _docSub?.cancel();
     _quill.dispose();
     _ink.dispose();
@@ -416,7 +482,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
               IconButton(
                 tooltip: '음성 메모 녹음',
                 icon: const Icon(Icons.mic_none),
-                onPressed: _transcribingId == null ? _recordVoice : null,
+                onPressed: _transcribingId == null && _recording == null
+                    ? _recordVoice
+                    : null,
               ),
               IconButton(
                 tooltip: _handwriting ? '키보드로 쓰기' : 'S펜 손글씨',
@@ -478,13 +546,35 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                   ),
                 ),
                 OpenedCapsuleBanner(noteId: widget.noteId),
+                if (_recording case final r?)
+                  // Back while recording: stop and keep it, then leave.
+                  PopScope(
+                    canPop: false,
+                    onPopInvokedWithResult: (didPop, _) async {
+                      if (didPop) return;
+                      await _stopRecording(keep: true);
+                      if (context.mounted) Navigator.of(context).pop();
+                    },
+                    child: VoiceRecorderBar(
+                      recording: r,
+                      onStop: _finishRecording,
+                      onCancel: () => _stopRecording(keep: false),
+                    ),
+                  ),
                 VoiceMemoList(
                   noteId: widget.noteId,
+                  playback: _playback,
                   transcribingId: _transcribingId,
                   onTranscribe: _transcribe,
                 ),
                 if (_handwriting) ...[
-                  Expanded(child: InkCanvas(controller: _ink)),
+                  Expanded(
+                    child: InkCanvas(
+                      controller: _ink,
+                      playback: _playback,
+                      onAudioStrokeTap: _playFromStroke,
+                    ),
+                  ),
                   const Divider(height: 1),
                   InkToolbar(controller: _ink),
                 ] else ...[

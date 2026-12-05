@@ -128,14 +128,16 @@ class AttachmentRepository extends ChangeNotifier implements SyncBlobStore {
   // ---- Writes --------------------------------------------------------------
 
   /// Takes a finished recording at [recordedPath] (moved into [dir]) and
-  /// attaches it to [noteId].
+  /// attaches it to [noteId]. [id] lets the caller pick the id in advance
+  /// (handwriting made during the recording already refers to it).
   Future<Attachment> addRecording(
     String noteId,
     String recordedPath, {
     required Duration duration,
     String mime = 'audio/mp4',
+    String? id,
   }) async {
-    final id = _uuid.v4();
+    id ??= _uuid.v4();
     final src = File(recordedPath);
     final dest = File(_path(id));
     try {

@@ -32,10 +32,21 @@ class InkStroke {
     required this.color,
     required this.width,
     required this.points,
+    this.audioId,
+    this.audioMs,
   });
 
   final String id;
   final InkTool tool;
+
+  /// Voice memo that was recording while this stroke was drawn, and how far
+  /// into it (milliseconds). Lets playback highlight the stroke at that
+  /// moment, and a tap on the stroke jump to it. Null for strokes drawn
+  /// without a recording running.
+  final String? audioId;
+  final int? audioMs;
+
+  bool get hasAudio => audioId != null && audioMs != null;
 
   /// ARGB colour value.
   final int color;
@@ -68,7 +79,19 @@ class InkStroke {
     'pts': [
       for (final p in points) ...[_round(p.x), _round(p.y), _round(p.pressure)],
     ],
+    if (hasAudio) 'a': audioId,
+    if (hasAudio) 'ms': audioMs,
   };
+
+  InkStroke copyWith({double? width, List<InkPoint>? points}) => InkStroke(
+    id: id,
+    tool: tool,
+    color: color,
+    width: width ?? this.width,
+    points: points ?? this.points,
+    audioId: audioId,
+    audioMs: audioMs,
+  );
 
   factory InkStroke.fromJson(Map<String, dynamic> json) {
     final flat = (json['pts'] as List).cast<num>();
@@ -85,6 +108,8 @@ class InkStroke {
             flat[i + 2].toDouble(),
           ),
       ],
+      audioId: json['a'] as String?,
+      audioMs: (json['ms'] as num?)?.toInt(),
     );
   }
 }
@@ -125,10 +150,7 @@ class InkDrawing {
       if (scale == 1) return InkDrawing(strokes);
       return InkDrawing([
         for (final s in strokes)
-          InkStroke(
-            id: s.id,
-            tool: s.tool,
-            color: s.color,
+          s.copyWith(
             width: s.width * scale,
             points: [
               for (final p in s.points)
@@ -140,6 +162,48 @@ class InkDrawing {
       return empty;
     }
   }
+}
+
+/// How a stroke looks while a voice memo plays.
+enum InkReplay {
+  /// Not part of the recording that is playing (or nothing is playing).
+  normal,
+
+  /// Written later in the recording than the current position: faded.
+  upcoming,
+
+  /// Written in the last few seconds before the current position: glows.
+  current,
+
+  /// Written earlier in the recording.
+  past,
+}
+
+/// Strokes written up to this long before the playing position glow.
+const inkReplayWindowMs = 3000;
+
+InkReplay inkReplayState(InkStroke s, String? playingId, int positionMs) {
+  if (playingId == null || !s.hasAudio || s.audioId != playingId) {
+    return InkReplay.normal;
+  }
+  final at = s.audioMs!;
+  if (at > positionMs) return InkReplay.upcoming;
+  if (positionMs - at <= inkReplayWindowMs) return InkReplay.current;
+  return InkReplay.past;
+}
+
+/// The most recently drawn stroke linked to a recording that passes within
+/// [radius] of ([x], [y]), or null.
+InkStroke? audioStrokeAt(
+  List<InkStroke> strokes,
+  double x,
+  double y,
+  double radius,
+) {
+  for (final s in strokes.reversed) {
+    if (s.hasAudio && s.hits(x, y, radius)) return s;
+  }
+  return null;
 }
 
 double _round(double v) => (v * 10).roundToDouble() / 10;
