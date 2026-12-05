@@ -4,6 +4,17 @@ import '../app_scope.dart';
 import '../data/settings_store.dart';
 import 'sync_screen.dart';
 
+/// Set by the release build (`--dart-define=APP_BUILD=<run number>`), so the
+/// number matches the "메모 앱 빌드 N" release the APK came from.
+const String appBuild = String.fromEnvironment('APP_BUILD');
+const String appCommit = String.fromEnvironment('APP_COMMIT');
+
+String get appVersionLabel => appBuild == ''
+    ? '개발용 빌드'
+    : appCommit == ''
+        ? '빌드 $appBuild'
+        : '빌드 $appBuild (${appCommit.length > 7 ? appCommit.substring(0, 7) : appCommit})';
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -140,6 +151,12 @@ class SettingsScreen extends StatelessWidget {
                       MaterialPageRoute(builder: (_) => const SyncScreen())),
                 );
               },
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('앱 버전'),
+              subtitle: Text(appVersionLabel),
             ),
           ],
         ),
