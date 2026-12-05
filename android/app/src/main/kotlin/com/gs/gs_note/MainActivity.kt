@@ -9,6 +9,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private var transcriber: Transcriber? = null
     private var importer: Importer? = null
+    private var capsules: CapsuleChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -56,6 +57,16 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+        // Time capsule notes: current Wi-Fi name, "capsule opened" alarms.
+        val cap = CapsuleChannel(this)
+        capsules = cap
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gs_note/capsule")
+            .setMethodCallHandler { call, result ->
+                @Suppress("UNCHECKED_CAST")
+                val args = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+                cap.handle(call.method, args, result)
+            }
+
         // The app was started by 공유 / 열기 from another app.
         imp.handleIntent(intent)
     }
@@ -69,6 +80,15 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == Importer.PICK_REQUEST) importer?.onPickResult(resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        capsules?.onPermissionResult(requestCode)
     }
 
     override fun onDestroy() {
