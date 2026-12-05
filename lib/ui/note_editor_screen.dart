@@ -10,8 +10,10 @@ import '../data/attachment_repository.dart';
 import '../data/ink.dart';
 import '../data/models.dart';
 import '../data/note_repository.dart';
+import '../share/nearby_share.dart';
 import 'folder_dialogs.dart';
 import 'ink_canvas.dart';
+import 'nearby_share_screen.dart';
 import 'note_links.dart';
 import 'rich_text_toolbar.dart';
 import 'stylus_text_selection.dart';
@@ -185,6 +187,21 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     }
   }
 
+  /// Saves pending edits, then shows the "근처로 보내기" QR code.
+  Future<void> _shareNearby() async {
+    _editorFocus.unfocus();
+    await _save();
+    final note = _repo.note(widget.noteId);
+    if (note == null || !mounted) return;
+    final shared = SharedNote.of(note);
+    if (shared.isEmpty) {
+      _snack('빈 메모는 보낼 수 없습니다.');
+      return;
+    }
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => NearbyShareScreen(note: shared)));
+  }
+
   // ---- Voice memos ----------------------------------------------------------
 
   String? _transcribingId;
@@ -314,6 +331,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 icon: Icon(
                     _handwriting ? Icons.keyboard_outlined : Icons.draw_outlined),
                 onPressed: () => _setHandwriting(!_handwriting),
+              ),
+              IconButton(
+                tooltip: '근처로 보내기',
+                icon: const Icon(Icons.qr_code_2),
+                onPressed: _shareNearby,
               ),
               if (note != null)
                 IconButton(

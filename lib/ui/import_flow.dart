@@ -10,6 +10,7 @@ import '../data/models.dart';
 import '../import/delta_builder.dart';
 import '../import/import_channel.dart';
 import '../import/note_import.dart';
+import 'nearby_share_screen.dart';
 
 /// Opens a note in the editor (set by the home screen, to avoid an import
 /// cycle).
@@ -41,11 +42,21 @@ Future<void> showImportMenu(BuildContext context,
             subtitle: const Text('m4a, mp3, wav 등 녹음 파일을 글자로 바꿔 메모로 저장'),
             onTap: () => Navigator.pop(sheet, 'audio'),
           ),
+          ListTile(
+            leading: const Icon(Icons.qr_code_scanner),
+            title: const Text('근처에서 메모 받기'),
+            subtitle: const Text('다른 휴대폰의 "근처로 보내기" QR코드를 찍어 메모 한 장 받기'),
+            onTap: () => Navigator.pop(sheet, 'nearby'),
+          ),
         ],
       ),
     ),
   );
   if (choice == null || !context.mounted) return;
+  if (choice == 'nearby') {
+    await receiveNearbyNote(context, folderId: folderId, openNote: openNote);
+    return;
+  }
   final channel = AppScope.of(context).importer;
   final files = await channel.pick(audio: choice == 'audio');
   if (files.isEmpty || !context.mounted) return;
