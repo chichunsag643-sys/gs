@@ -9,7 +9,7 @@ import 'sync_screen.dart';
 const String appBuild = String.fromEnvironment('APP_BUILD');
 const String appCommit = String.fromEnvironment('APP_COMMIT');
 
-const String appVersionLabel = appBuild == ''
+String get appVersionLabel => appBuild == ''
     ? '개발용 빌드'
     : appCommit == ''
         ? '빌드 $appBuild'
@@ -153,9 +153,9 @@ class SettingsScreen extends StatelessWidget {
               },
             ),
             const Divider(),
-            const ListTile(
-              leading: Icon(Icons.info_outline),
-              title: Text('앱 버전'),
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('앱 버전'),
               subtitle: Text(appVersionLabel),
             ),
           ],
