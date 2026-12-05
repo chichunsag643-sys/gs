@@ -25,6 +25,13 @@ class SettingsScreen extends StatelessWidget {
               onChanged: settings.setLibraryEnabled,
             ),
             SwitchListTile(
+              secondary: const Icon(Icons.history_edu_outlined),
+              title: const Text('잊힌 메모 다시 보기'),
+              subtitle: const Text('메모를 쓰는 동안, 한 달 넘게 열지 않은 비슷한 메모를 아래에 조용히 띄웁니다. 기기 안에서만 비교합니다.'),
+              value: settings.recallEnabled,
+              onChanged: settings.setRecallEnabled,
+            ),
+            SwitchListTile(
               secondary: const Icon(Icons.fingerprint),
               title: const Text('지문 잠금'),
               subtitle: const Text('앱을 열 때와 다시 돌아올 때 지문(또는 기기 잠금)으로 확인합니다.'),

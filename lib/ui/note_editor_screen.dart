@@ -10,13 +10,19 @@ import '../data/attachment_repository.dart';
 import '../data/ink.dart';
 import '../data/models.dart';
 import '../data/note_repository.dart';
+import '../data/related_notes.dart';
+import '../data/settings_store.dart';
 import 'folder_dialogs.dart';
 import 'ink_canvas.dart';
 import 'note_links.dart';
+import 'related_notes_bar.dart';
 import 'rich_text_toolbar.dart';
 import 'stylus_text_selection.dart';
 import 'voice_memo_list.dart';
 import 'voice_recorder_sheet.dart';
+
+/// Shared across editors so each note's words are only counted once.
+final _relatedFinder = RelatedNoteFinder();
 
 class NoteEditorScreen extends StatefulWidget {
   const NoteEditorScreen(
@@ -52,6 +58,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late final String _myDeviceId;
   bool _applyingRemote = false;
 
+  late final SettingsStore _settings;
+  Timer? _relatedTimer;
+  List<RelatedNote> _related = const [];
+  bool _relatedDismissed = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -62,7 +73,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _attachments = scope.attachments;
     _voice = scope.voice;
     _myDeviceId = scope.settings.deviceId;
+    _settings = scope.settings;
     final note = _repo.note(widget.noteId)!;
+    _settings.markNoteOpened(widget.noteId,
+        liveIds: _repo.notes().map((n) => n.id));
     _title = TextEditingController(text: note.title)
       ..addListener(_scheduleSave);
     _quill = QuillController(
@@ -77,6 +91,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     // A note that only has handwriting opens on the handwriting page.
     _handwriting = widget.startInHandwriting ||
         (note.ink.isNotEmpty && note.plainText.trim().isEmpty);
+    _title.addListener(_scheduleRelated);
+    _scheduleRelated();
     if (note.isEmpty && !_handwriting) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _editorFocus.requestFocus();
@@ -102,6 +118,43 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
 
   void _onDocChanged() {
     if (!_applyingRemote) _scheduleSave();
+    _scheduleRelated();
+  }
+
+  // ---- 잊힌 메모 다시 보기 ----------------------------------------------------
+
+  /// Looks for similar old notes once typing pauses.
+  void _scheduleRelated() {
+    if (_relatedDismissed) return;
+    _relatedTimer?.cancel();
+    _relatedTimer = Timer(const Duration(milliseconds: 1500), _refreshRelated);
+  }
+
+  void _refreshRelated() {
+    if (!mounted || _relatedDismissed) return;
+    final found = _settings.recallEnabled
+        ? _relatedFinder.find(
+            title: _title.text,
+            text: _quill.document.toPlainText(),
+            notes: _repo.notes(),
+            lastOpened: _settings.noteOpenedAt,
+            excludeId: widget.noteId,
+          )
+        : const <RelatedNote>[];
+    final sameIds = found.length == _related.length &&
+        [for (var i = 0; i < found.length; i++) found[i].note.id == _related[i].note.id]
+            .every((same) => same);
+    if (!sameIds) setState(() => _related = found);
+  }
+
+  Future<void> _openRelated(RelatedNote r) async {
+    await _save();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => NoteEditorScreen(noteId: r.note.id)),
+    );
+    // That note was just opened, so it is no longer forgotten.
+    _refreshRelated();
   }
 
   /// Shows an edit that arrived from another device, unless the user is in
@@ -275,6 +328,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   @override
   void dispose() {
     _repo.removeListener(_onRepoChanged);
+    _relatedTimer?.cancel();
     _finish();
     _docSub?.cancel();
     _quill.dispose();
@@ -384,6 +438,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                       ),
                     ),
                   ),
+                  if (_related.isNotEmpty &&
+                      !_relatedDismissed &&
+                      scope.settings.recallEnabled)
+                    RelatedNotesBar(
+                      suggestions: _related,
+                      onOpen: _openRelated,
+                      onDismiss: () => setState(() => _relatedDismissed = true),
+                    ),
                   const Divider(height: 1),
                   RichTextToolbar(controller: _quill),
                 ],

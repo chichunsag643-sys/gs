@@ -115,4 +115,83 @@ void main() {
       await dir.delete(recursive: true);
     });
   });
+
+  testWidgets('an old similar note is suggested while writing', (tester) async {
+    late SettingsStore settings;
+    late NoteRepository repo;
+    late AttachmentRepository attachments;
+    late Database db;
+    late Directory dir;
+    late String currentId;
+    await tester.runAsync(() async {
+      db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: schemaVersion,
+          onCreate: createSchema,
+          singleInstance: false,
+        ),
+      );
+      settings = await SettingsStore.load(db);
+      repo = await NoteRepository.load(db, settings);
+      dir = await Directory.systemTemp.createTemp('gs_note_recall_test');
+      attachments = await AttachmentRepository.load(db, settings, repo, dir);
+      final old = DateTime.now().subtract(const Duration(days: 200));
+      await repo.importNote(
+        title: '제주도 여행 계획',
+        content: '',
+        plainText: '렌터카 예약, 한라산 등반, 성산일출봉 숙소 알아보기',
+        updatedAt: old,
+      );
+      final current = await repo.createNote();
+      currentId = current.id;
+      await repo.updateNote(current.id,
+          title: '제주도 가족여행',
+          content: '[{"insert":"한라산 등반하고 숙소는 성산 쪽으로\\n"}]',
+          plainText: '한라산 등반하고 숙소는 성산 쪽으로');
+    });
+
+    await tester.pumpWidget(AppScope(
+      repo: repo,
+      settings: settings,
+      lock: AppLock(settings),
+      sync: SyncService(
+          store: SyncStore(db, settings.deviceId),
+          settings: settings,
+          repo: repo),
+      attachments: attachments,
+      voice: Transcriber(),
+      importer: ImportChannel(),
+      child: const NoteApp(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('제주도 가족여행'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    final chip = find.textContaining('제주도 여행 계획 · 6개월 전');
+    expect(chip, findsOneWidget);
+
+    // Tapping it opens the old note on top of the one being written.
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.text('제주도 여행 계획'), findsOneWidget);
+    expect(settings.noteOpenedAt(currentId), isNotNull);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    // Just opened, so no longer forgotten.
+    expect(find.textContaining('제주도 여행 계획 ·'), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() async {
+      // Let the editors' last writes finish before closing the database.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+  });
 }
