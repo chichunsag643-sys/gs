@@ -439,6 +439,28 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     }
   }
 
+  Future<void> _onEditorAction(_EditorAction action, Note? note) async {
+    switch (action) {
+      case _EditorAction.shareNearby:
+        await _shareNearby();
+      case _EditorAction.history:
+        await _openHistory();
+      case _EditorAction.pin:
+        if (note != null) {
+          await _repo.updateNote(widget.noteId, pinned: !note.pinned);
+        }
+      case _EditorAction.capsule:
+        await _sealAsCapsule();
+      case _EditorAction.delete:
+        if (!await confirmDeleteNote(context)) return;
+        _deleted = true;
+        _saveTimer?.cancel();
+        await _attachments.deleteForNote(widget.noteId);
+        await _repo.deleteNote(widget.noteId);
+        if (mounted) Navigator.of(context).pop();
+    }
+  }
+
   @override
   void dispose() {
     _repo.removeListener(_onRepoChanged);
@@ -492,40 +514,51 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                     _handwriting ? Icons.keyboard_outlined : Icons.draw_outlined),
                 onPressed: () => _setHandwriting(!_handwriting),
               ),
-              IconButton(
-                tooltip: '근처로 보내기',
-                icon: const Icon(Icons.qr_code_2),
-                onPressed: _shareNearby,
-              ),
-              IconButton(
-                tooltip: '메모 타임머신 (지난 버전)',
-                icon: const Icon(Icons.history),
-                onPressed: _openHistory,
-              ),
-              if (note != null)
-                IconButton(
-                  tooltip: note.pinned ? '고정 해제' : '맨 위에 고정',
-                  icon: Icon(note.pinned ? Icons.push_pin : Icons.push_pin_outlined),
-                  onPressed: () =>
-                      _repo.updateNote(widget.noteId, pinned: !note.pinned),
-                ),
-              if (CapsuleScope.maybeOf(context) != null)
-                IconButton(
-                  tooltip: '시간 캡슐로 봉인',
-                  icon: const Icon(Icons.hourglass_empty),
-                  onPressed: _sealAsCapsule,
-                ),
-              IconButton(
-                tooltip: '삭제',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () async {
-                  if (!await confirmDeleteNote(context)) return;
-                  _deleted = true;
-                  _saveTimer?.cancel();
-                  await _attachments.deleteForNote(widget.noteId);
-                  await _repo.deleteNote(widget.noteId);
-                  if (context.mounted) Navigator.of(context).pop();
-                },
+              PopupMenuButton<_EditorAction>(
+                tooltip: '메뉴',
+                icon: const Icon(Icons.more_vert),
+                onSelected: (action) => _onEditorAction(action, note),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: _EditorAction.shareNearby,
+                    child: ListTile(
+                      leading: Icon(Icons.qr_code_2),
+                      title: Text('근처로 보내기'),
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: _EditorAction.history,
+                    child: ListTile(
+                      leading: Icon(Icons.history),
+                      title: Text('메모 타임머신 (지난 버전)'),
+                    ),
+                  ),
+                  if (note != null)
+                    PopupMenuItem(
+                      value: _EditorAction.pin,
+                      child: ListTile(
+                        leading: Icon(note.pinned
+                            ? Icons.push_pin
+                            : Icons.push_pin_outlined),
+                        title: Text(note.pinned ? '고정 해제' : '맨 위에 고정'),
+                      ),
+                    ),
+                  if (CapsuleScope.maybeOf(context) != null)
+                    const PopupMenuItem(
+                      value: _EditorAction.capsule,
+                      child: ListTile(
+                        leading: Icon(Icons.hourglass_empty),
+                        title: Text('시간 캡슐로 봉인'),
+                      ),
+                    ),
+                  const PopupMenuItem(
+                    value: _EditorAction.delete,
+                    child: ListTile(
+                      leading: Icon(Icons.delete_outline),
+                      title: Text('삭제'),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -619,3 +652,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     );
   }
 }
+
+/// The note screen's ⋮ menu: everything except voice and S Pen, which stay
+/// as icons so the app bar fits narrow phones.
+enum _EditorAction { shareNearby, history, pin, capsule, delete }

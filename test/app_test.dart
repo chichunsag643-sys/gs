@@ -96,6 +96,17 @@ void main() {
     await tester.tap(find.byTooltip('키보드로 쓰기'));
     await tester.pumpAndSettle();
     expect(find.byType(QuillEditor), findsOneWidget);
+
+    // The other note actions live in the ⋮ menu, with names.
+    await tester.tap(find.byTooltip('메뉴'));
+    await tester.pumpAndSettle();
+    expect(find.text('근처로 보내기'), findsOneWidget);
+    expect(find.text('메모 타임머신 (지난 버전)'), findsOneWidget);
+    expect(find.text('맨 위에 고정'), findsOneWidget);
+    expect(find.text('삭제'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 590));
+    await tester.pumpAndSettle();
+    expect(find.text('근처로 보내기'), findsNothing);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
@@ -103,6 +114,8 @@ void main() {
     await tester.tap(find.byTooltip('설정'));
     await tester.pumpAndSettle();
     expect(find.text('글자만 동기화'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('앱 버전'), 200);
+    expect(find.text('개발용 빌드'), findsOneWidget);
     await tester.runAsync(() => settings.setLibraryEnabled(false));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(BackButton));
