@@ -1,22 +1,24 @@
-import 'dart:async';
-
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../audio/voice_playback.dart';
 import '../data/models.dart';
-import 'voice_recorder_sheet.dart';
+import 'voice_recorder_bar.dart';
 
 /// The recordings attached to a note, shown above the text in the editor.
 class VoiceMemoList extends StatefulWidget {
   const VoiceMemoList({
     super.key,
     required this.noteId,
+    required this.playback,
     required this.onTranscribe,
     this.transcribingId,
   });
 
   final String noteId;
+
+  /// Shared with the handwriting page, which follows the playback.
+  final VoicePlayback playback;
   final void Function(Attachment) onTranscribe;
 
   /// Recording currently being transcribed, if any.
@@ -27,57 +29,7 @@ class VoiceMemoList extends StatefulWidget {
 }
 
 class _VoiceMemoListState extends State<VoiceMemoList> {
-  // Created on first play, so opening a note doesn't start the audio engine.
-  AudioPlayer? _audio;
-  final _subs = <StreamSubscription<Object?>>[];
-  String? _playingId;
-  bool _playing = false;
-  Duration _position = Duration.zero;
-
-  AudioPlayer get _player => _audio ??= _createPlayer();
-
-  AudioPlayer _createPlayer() {
-    final player = AudioPlayer();
-    _subs
-      ..add(player.onPositionChanged.listen((d) {
-        if (mounted) setState(() => _position = d);
-      }))
-      ..add(player.onPlayerStateChanged.listen((s) {
-        if (mounted) setState(() => _playing = s == PlayerState.playing);
-      }))
-      ..add(player.onPlayerComplete.listen((_) {
-        if (mounted) {
-          setState(() {
-            _playing = false;
-            _position = Duration.zero;
-            _playingId = null;
-          });
-        }
-      }));
-    return player;
-  }
-
-  @override
-  void dispose() {
-    for (final s in _subs) {
-      s.cancel();
-    }
-    _audio?.dispose();
-    super.dispose();
-  }
-
-  Future<void> _toggle(Attachment a, String path) async {
-    if (_playingId == a.id) {
-      _playing ? await _player.pause() : await _player.resume();
-      return;
-    }
-    await _player.stop();
-    setState(() {
-      _playingId = a.id;
-      _position = Duration.zero;
-    });
-    await _player.play(DeviceFileSource(path, mimeType: a.mime));
-  }
+  VoicePlayback get _pb => widget.playback;
 
   Future<void> _delete(Attachment a) async {
     final ok = await showDialog<bool>(
@@ -96,10 +48,7 @@ class _VoiceMemoListState extends State<VoiceMemoList> {
       ),
     );
     if (ok != true || !mounted) return;
-    if (_playingId == a.id) {
-      await _audio?.stop();
-      _playingId = null;
-    }
+    if (_pb.activeId == a.id) await _pb.stop();
     if (!mounted) return;
     await AppScope.of(context).attachments.delete(a.id);
   }
@@ -108,7 +57,7 @@ class _VoiceMemoListState extends State<VoiceMemoList> {
   Widget build(BuildContext context) {
     final repo = AppScope.of(context).attachments;
     return ListenableBuilder(
-      listenable: repo,
+      listenable: Listenable.merge([repo, _pb]),
       builder: (context, _) {
         final items = repo.forNote(widget.noteId);
         if (items.isEmpty) return const SizedBox.shrink();
@@ -131,18 +80,20 @@ class _VoiceMemoListState extends State<VoiceMemoList> {
   Widget _tile(BuildContext context, Attachment a, int number, bool local,
       String path) {
     final theme = Theme.of(context);
-    final active = _playingId == a.id;
+    final active = _pb.activeId == a.id;
+    final playing = active && _pb.playing;
+    final position = _pb.position;
     final transcribing = widget.transcribingId == a.id;
     final total = a.duration;
     final progress = active && total.inMilliseconds > 0
-        ? (_position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0)
+        ? (position.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
     final subtitle = !local
         ? '다른 기기에 저장된 음성 · 글자만 동기화'
         : transcribing
             ? '받아쓰는 중…'
             : active
-                ? '${formatDuration(_position)} / ${formatDuration(total)}'
+                ? '${formatDuration(position)} / ${formatDuration(total)}'
                 : formatDuration(total);
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 3),
@@ -153,15 +104,15 @@ class _VoiceMemoListState extends State<VoiceMemoList> {
           ListTile(
             dense: true,
             leading: IconButton(
-              tooltip: active && _playing ? '일시정지' : '재생',
+              tooltip: playing ? '일시정지' : '재생',
               icon: Icon(!local
                   ? Icons.cloud_off_outlined
-                  : active && _playing
+                  : playing
                       ? Icons.pause_circle
                       : Icons.play_circle),
               iconSize: 32,
               color: theme.colorScheme.primary,
-              onPressed: local ? () => _toggle(a, path) : null,
+              onPressed: local ? () => _pb.toggle(a.id, path, a.mime) : null,
             ),
             title: Text('음성 메모 $number'),
             subtitle: Text(subtitle),

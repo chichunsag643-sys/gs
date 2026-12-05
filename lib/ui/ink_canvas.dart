@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../audio/voice_playback.dart';
 import '../data/ink.dart';
 
 /// Drawing state for the handwriting page: strokes, current tool and
@@ -27,6 +28,10 @@ class InkController extends ChangeNotifier {
 
   /// Off: only the S Pen draws and fingers scroll the page.
   bool fingerDraws = false;
+
+  /// While a voice memo is recording: its id and the current position in
+  /// it. New strokes are stamped with these so playback can follow them.
+  ({String id, int ms})? Function()? audioStamp;
 
   static const penColors = [
     Color(0xFF1F1F1F),
@@ -66,7 +71,13 @@ class InkController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addStroke(List<InkPoint> points, {required double strokeWidth}) {
+  /// Adds a finished stroke. [stamp] is the recording position taken when
+  /// the pen touched down (see [audioStamp]).
+  void addStroke(
+    List<InkPoint> points, {
+    required double strokeWidth,
+    ({String id, int ms})? stamp,
+  }) {
     if (points.isEmpty) return;
     final highlighter = tool == InkTool.highlighter;
     _commit([
@@ -79,6 +90,8 @@ class InkController extends ChangeNotifier {
             : color.toARGB32(),
         width: strokeWidth,
         points: List.unmodifiable(points),
+        audioId: stamp?.id,
+        audioMs: stamp?.ms,
       ),
     ]);
   }
@@ -89,6 +102,30 @@ class InkController extends ChangeNotifier {
     if (kept.length == _strokes.length) return false;
     _commit(kept);
     return true;
+  }
+
+  /// Drops the link to recording [audioId] (e.g. it was cancelled), keeping
+  /// the strokes. Not an undo step.
+  void unlinkAudio(String audioId) {
+    if (!_strokes.any((s) => s.audioId == audioId)) return;
+    InkStroke strip(InkStroke s) => s.audioId != audioId
+        ? s
+        : InkStroke(
+            id: s.id,
+            tool: s.tool,
+            color: s.color,
+            width: s.width,
+            points: s.points,
+          );
+    _strokes = [for (final s in _strokes) strip(s)];
+    for (var i = 0; i < _undo.length; i++) {
+      _undo[i] = [for (final s in _undo[i]) strip(s)];
+    }
+    for (var i = 0; i < _redo.length; i++) {
+      _redo[i] = [for (final s in _redo[i]) strip(s)];
+    }
+    revision++;
+    notifyListeners();
   }
 
   void clear() {
@@ -147,9 +184,19 @@ class InkController extends ChangeNotifier {
 /// * S Pen draws with pressure; fingers scroll (unless "손가락으로 그리기").
 /// * Holding the S Pen side button (or using a pen's eraser end) erases.
 /// * The page grows as you write near the bottom.
+/// * While a voice memo plays, strokes written at that moment of the
+///   recording glow and ones written later are faded; a finger tap on a
+///   stroke calls [onAudioStrokeTap] (to play from there).
 class InkCanvas extends StatefulWidget {
-  const InkCanvas({super.key, required this.controller});
+  const InkCanvas({
+    super.key,
+    required this.controller,
+    this.playback,
+    this.onAudioStrokeTap,
+  });
   final InkController controller;
+  final VoicePlayback? playback;
+  final void Function(InkStroke)? onAudioStrokeTap;
 
   @override
   State<InkCanvas> createState() => _InkCanvasState();
@@ -166,13 +213,63 @@ class _InkCanvasState extends State<InkCanvas> {
   Offset? _hover;
   bool _hoverErases = false;
 
+  /// Recording position when the current stroke started.
+  ({String id, int ms})? _stamp;
+
+  /// Finger that may be tapping a stroke (cleared once it moves).
+  int? _tapPointer;
+  Offset _tapStart = Offset.zero;
+  Duration _tapTime = Duration.zero;
+
+  double _scale = 1;
+  String? _followedId;
+
   InkController get _c => widget.controller;
 
   @override
+  void initState() {
+    super.initState();
+    widget.playback?.addListener(_follow);
+  }
+
+  @override
+  void didUpdateWidget(InkCanvas old) {
+    super.didUpdateWidget(old);
+    if (old.playback != widget.playback) {
+      old.playback?.removeListener(_follow);
+      widget.playback?.addListener(_follow);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.playback?.removeListener(_follow);
     _scroll.dispose();
     _live.dispose();
     super.dispose();
+  }
+
+  /// While playing, keeps the stroke being "rewritten" on screen.
+  void _follow() {
+    final pb = widget.playback;
+    if (pb == null || !pb.playing || !_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.isScrollingNotifier.value) return; // the user is scrolling
+    final ms = pb.position.inMilliseconds;
+    InkStroke? latest;
+    for (final s in _c.strokes) {
+      if (inkReplayState(s, pb.activeId, ms) != InkReplay.current) continue;
+      if (latest == null || s.audioMs! > latest.audioMs!) latest = s;
+    }
+    if (latest == null || latest.id == _followedId) return;
+    _followedId = latest.id;
+    final ys = latest.points.map((p) => p.y * _scale);
+    final top = ys.reduce(math.min), bottom = ys.reduce(math.max);
+    final view = pos.viewportDimension;
+    if (top >= pos.pixels && bottom <= pos.pixels + view) return;
+    final target = (top - view / 3).clamp(0.0, pos.maxScrollExtent);
+    _scroll.animateTo(target,
+        duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
   }
 
   bool _draws(PointerEvent e) =>
@@ -205,10 +302,19 @@ class _InkCanvasState extends State<InkCanvas> {
   );
 
   void _down(PointerDownEvent e, double scale) {
-    if (_pointer != null || !_draws(e)) return;
+    if (!_draws(e)) {
+      if (e.kind == PointerDeviceKind.touch && widget.onAudioStrokeTap != null) {
+        _tapPointer = e.pointer;
+        _tapStart = e.localPosition;
+        _tapTime = e.timeStamp;
+      }
+      return;
+    }
+    if (_pointer != null) return;
     _pointer = e.pointer;
     _erasing = _wantsEraser(e);
     _liveWidth = _c.width;
+    _stamp = _erasing ? null : _c.audioStamp?.call();
     if (_erasing) {
       _erase(e, scale);
     } else {
@@ -217,6 +323,10 @@ class _InkCanvasState extends State<InkCanvas> {
   }
 
   void _move(PointerMoveEvent e, double scale) {
+    if (e.pointer == _tapPointer &&
+        (e.localPosition - _tapStart).distance > kTouchSlop) {
+      _tapPointer = null;
+    }
     if (e.pointer != _pointer) return;
     if (_erasing) {
       _erase(e, scale);
@@ -229,13 +339,24 @@ class _InkCanvasState extends State<InkCanvas> {
     _live.value = [..._live.value, p];
   }
 
-  void _up(PointerEvent e) {
+  void _up(PointerEvent e, double scale) {
+    if (e.pointer == _tapPointer) {
+      _tapPointer = null;
+      if (e is PointerUpEvent &&
+          e.timeStamp - _tapTime < const Duration(milliseconds: 400)) {
+        final hit = audioStrokeAt(_c.strokes, _tapStart.dx / scale,
+            _tapStart.dy / scale, 24);
+        if (hit != null) widget.onAudioStrokeTap?.call(hit);
+      }
+      return;
+    }
     if (e.pointer != _pointer) return;
     _pointer = null;
     if (!_erasing && e is! PointerCancelEvent) {
-      _c.addStroke(_live.value, strokeWidth: _liveWidth);
+      _c.addStroke(_live.value, strokeWidth: _liveWidth, stamp: _stamp);
     }
     _erasing = false;
+    _stamp = null;
     _live.value = const [];
   }
 
@@ -249,9 +370,15 @@ class _InkCanvasState extends State<InkCanvas> {
     return LayoutBuilder(
       builder: (context, box) {
         final scale = box.maxWidth / InkDrawing.pageWidth;
+        _scale = scale;
+        final pb = widget.playback;
         return ListenableBuilder(
-          listenable: _c,
+          listenable: pb == null ? _c : Listenable.merge([_c, pb]),
           builder: (context, _) {
+            // Only repaint on playback ticks if the playing memo has strokes.
+            final playingId = pb?.activeId;
+            final linked = playingId != null &&
+                _c.strokes.any((s) => s.audioId == playingId);
             // Always leave most of a screen of blank paper below the writing.
             final contentBottom = InkDrawing(_c.strokes).bottom * scale;
             final height = math.max(
@@ -276,8 +403,8 @@ class _InkCanvasState extends State<InkCanvas> {
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (e) => _down(e, scale),
                   onPointerMove: (e) => _move(e, scale),
-                  onPointerUp: _up,
-                  onPointerCancel: _up,
+                  onPointerUp: (e) => _up(e, scale),
+                  onPointerCancel: (e) => _up(e, scale),
                   onPointerHover: (e) => setState(() {
                     _hover = e.localPosition;
                     _hoverErases = _wantsEraser(e);
@@ -302,6 +429,14 @@ class _InkCanvasState extends State<InkCanvas> {
                                       .withAlpha(90),
                                   dark: Theme.of(context).brightness ==
                                       Brightness.dark,
+                                  playingId: linked ? playingId : null,
+                                  positionMs: linked
+                                      ? pb!.position.inMilliseconds
+                                      : 0,
+                                  glowColor: Theme.of(context)
+                                      .colorScheme
+                                      .primary
+                                      .withAlpha(80),
                                 ),
                               ),
                             ),
@@ -358,6 +493,9 @@ class _PaperPainter extends CustomPainter {
     required this.scale,
     required this.lineColor,
     required this.dark,
+    this.playingId,
+    this.positionMs = 0,
+    this.glowColor = const Color(0x00000000),
   });
 
   final List<InkStroke> strokes;
@@ -365,6 +503,9 @@ class _PaperPainter extends CustomPainter {
   final double scale;
   final Color lineColor;
   final bool dark;
+  final String? playingId;
+  final int positionMs;
+  final Color glowColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -376,8 +517,18 @@ class _PaperPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), line);
     }
     for (final s in strokes) {
-      paintStroke(canvas, s.points, s.tool, inkOnScreen(Color(s.color), dark),
-          s.width, scale);
+      var color = inkOnScreen(Color(s.color), dark);
+      switch (inkReplayState(s, playingId, positionMs)) {
+        case InkReplay.upcoming:
+          color = color.withAlpha((color.a * 255 * 0.2).round());
+        case InkReplay.current:
+          paintStroke(canvas, s.points, InkTool.highlighter, glowColor,
+              s.width + 18, scale);
+        case InkReplay.normal:
+        case InkReplay.past:
+          break;
+      }
+      paintStroke(canvas, s.points, s.tool, color, s.width, scale);
     }
   }
 
@@ -387,6 +538,9 @@ class _PaperPainter extends CustomPainter {
       old.scale != scale ||
       old.lineColor != lineColor ||
       old.dark != dark ||
+      old.playingId != playingId ||
+      old.positionMs != positionMs ||
+      old.glowColor != glowColor ||
       !identical(old.strokes, strokes);
 }
 
@@ -676,4 +830,35 @@ Color inkOnScreen(Color c, bool dark) {
     return Color(0xFFECECEC).withAlpha((c.a * 255).round());
   }
   return c;
+}
+
+/// Read-only view of a drawing, e.g. an older version in the time machine.
+class InkPreview extends StatelessWidget {
+  const InkPreview({super.key, required this.drawing});
+  final InkDrawing drawing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return LayoutBuilder(builder: (context, box) {
+      final scale = box.maxWidth / InkDrawing.pageWidth;
+      final height =
+          math.max(box.maxHeight, drawing.bottom * scale + 48);
+      return SingleChildScrollView(
+        child: SizedBox(
+          width: box.maxWidth,
+          height: height,
+          child: CustomPaint(
+            painter: _PaperPainter(
+              strokes: drawing.strokes,
+              revision: 0,
+              scale: scale,
+              lineColor: theme.colorScheme.outlineVariant.withAlpha(90),
+              dark: theme.brightness == Brightness.dark,
+            ),
+          ),
+        ),
+      );
+    });
+  }
 }

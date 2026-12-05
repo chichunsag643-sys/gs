@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common/sqlite_api.dart';
 import 'package:uuid/uuid.dart';
@@ -18,6 +20,8 @@ class SettingsStore extends ChangeNotifier {
   static const _audioSync = 'audio_sync';
   static const _syncEnabled = 'sync_enabled';
   static const _autoTranscribe = 'auto_transcribe';
+  static const _recallEnabled = 'recall_enabled';
+  static const _noteOpenedAt = 'note_opened_at';
 
   static Future<SettingsStore> load(Database db) async {
     final rows = await db.query('meta');
@@ -67,6 +71,42 @@ class SettingsStore extends ChangeNotifier {
   bool get autoTranscribe => _values[_autoTranscribe] != '0';
   Future<void> setAutoTranscribe(bool v) =>
       _set(_autoTranscribe, v ? '1' : '0');
+
+  /// "잊힌 메모 다시 보기": suggest old, similar notes while writing.
+  bool get recallEnabled => _values[_recallEnabled] != '0';
+  Future<void> setRecallEnabled(bool v) => _set(_recallEnabled, v ? '1' : '0');
+
+  /// When this device last opened each note (ms since epoch). Local only:
+  /// opening a note is not an edit, so it is never synced.
+  late final Map<String, int> _openedAt = _decodeOpenedAt();
+
+  Map<String, int> _decodeOpenedAt() {
+    final raw = _values[_noteOpenedAt];
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map<String, dynamic>)
+          .map((k, v) => MapEntry(k, v as int));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  DateTime? noteOpenedAt(String noteId) {
+    final ms = _openedAt[noteId];
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  /// Records that [noteId] was opened now. Ids not in [liveIds] are dropped
+  /// so the record does not grow with deleted notes.
+  Future<void> markNoteOpened(String noteId,
+      {DateTime? at, Iterable<String>? liveIds}) {
+    _openedAt[noteId] = (at ?? DateTime.now()).millisecondsSinceEpoch;
+    if (liveIds != null) {
+      final live = liveIds.toSet()..add(noteId);
+      _openedAt.removeWhere((id, _) => !live.contains(id));
+    }
+    return _set(_noteOpenedAt, jsonEncode(_openedAt), notify: false);
+  }
 
   String? get lastHlc => _values[_lastHlc];
   Future<void> setLastHlc(String hlc) => _set(_lastHlc, hlc, notify: false);

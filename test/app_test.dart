@@ -16,6 +16,7 @@ import 'package:gs_note/security/app_lock.dart';
 import 'package:gs_note/sync/sync_service.dart';
 import 'package:gs_note/sync/sync_store.dart';
 import 'package:gs_note/ui/ink_canvas.dart';
+import 'package:gs_note/ui/note_history_screen.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -111,6 +112,173 @@ void main() {
     expect(find.text('회의 메모'), findsOneWidget);
 
     await tester.runAsync(() async {
+      // Let the editor's save on leave (note + its history) finish first.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
+  testWidgets('time machine rewinds a note and goes back to a version',
+      (tester) async {
+    late SettingsStore settings;
+    late NoteRepository repo;
+    late AttachmentRepository attachments;
+    late Database db;
+    late Directory dir;
+    late String noteId;
+    await tester.runAsync(() async {
+      db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: schemaVersion,
+          onCreate: createSchema,
+          singleInstance: false,
+        ),
+      );
+      settings = await SettingsStore.load(db);
+      repo = await NoteRepository.load(db, settings);
+      dir = await Directory.systemTemp.createTemp('gs_note_history_test');
+      attachments = await AttachmentRepository.load(db, settings, repo, dir);
+      await db.insert('devices', {
+        'id': 'mac',
+        'name': '맥북',
+        'added_at': 0,
+      });
+      final note = await repo.createNote();
+      noteId = note.id;
+      await repo.updateNote(note.id,
+          title: '장보기',
+          content: '[{"insert":"우유\\n"}]',
+          plainText: '우유');
+      final remote = repo.note(note.id)!.copyWith(
+        content: '[{"insert":"우유, 계란\\n"}]',
+        plainText: '우유, 계란',
+        updatedAt: DateTime.now(),
+        hlc: '9999999999999-0000-mac',
+        deviceId: 'mac',
+      );
+      await db.insert('notes', remote.toRow(),
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await repo.applyRemote(notes: [remote]);
+    });
+
+    await tester.pumpWidget(AppScope(
+      repo: repo,
+      settings: settings,
+      lock: AppLock(settings),
+      sync: SyncService(
+          store: SyncStore(db, settings.deviceId),
+          settings: settings,
+          repo: repo),
+      attachments: attachments,
+      voice: Transcriber(),
+      importer: ImportChannel(),
+      child: MaterialApp(home: NoteHistoryScreen(noteId: noteId)),
+    ));
+    await tester.runAsync(() => Future<void>.delayed(
+        const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+
+    // Latest version first: made on the MacBook.
+    expect(find.text('맥북에서 수정'), findsOneWidget);
+    expect(find.text('지금'), findsOneWidget);
+    expect(find.byType(Slider), findsOneWidget);
+
+    // Rewind to the first version, made on this device.
+    final slider = tester.getRect(find.byType(Slider));
+    await tester.tapAt(Offset(slider.left + 4, slider.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('${settings.deviceName} (이 기기)에서 수정'), findsOneWidget);
+
+    await tester.tap(find.text('이 버전으로 되돌리기'));
+    await tester.runAsync(() => Future<void>.delayed(
+        const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    expect(repo.note(noteId)!.plainText, '우유');
+
+    await tester.runAsync(() async {
+      expect(await repo.history.count(noteId), 3);
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
+  testWidgets('an old similar note is suggested while writing', (tester) async {
+    late SettingsStore settings;
+    late NoteRepository repo;
+    late AttachmentRepository attachments;
+    late Database db;
+    late Directory dir;
+    late String currentId;
+    await tester.runAsync(() async {
+      db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: schemaVersion,
+          onCreate: createSchema,
+          singleInstance: false,
+        ),
+      );
+      settings = await SettingsStore.load(db);
+      repo = await NoteRepository.load(db, settings);
+      dir = await Directory.systemTemp.createTemp('gs_note_recall_test');
+      attachments = await AttachmentRepository.load(db, settings, repo, dir);
+      final old = DateTime.now().subtract(const Duration(days: 200));
+      await repo.importNote(
+        title: '제주도 여행 계획',
+        content: '',
+        plainText: '렌터카 예약, 한라산 등반, 성산일출봉 숙소 알아보기',
+        updatedAt: old,
+      );
+      final current = await repo.createNote();
+      currentId = current.id;
+      await repo.updateNote(current.id,
+          title: '제주도 가족여행',
+          content: '[{"insert":"한라산 등반하고 숙소는 성산 쪽으로\\n"}]',
+          plainText: '한라산 등반하고 숙소는 성산 쪽으로');
+    });
+
+    await tester.pumpWidget(AppScope(
+      repo: repo,
+      settings: settings,
+      lock: AppLock(settings),
+      sync: SyncService(
+          store: SyncStore(db, settings.deviceId),
+          settings: settings,
+          repo: repo),
+      attachments: attachments,
+      voice: Transcriber(),
+      importer: ImportChannel(),
+      child: const NoteApp(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('제주도 가족여행'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    final chip = find.textContaining('제주도 여행 계획 · 6개월 전');
+    expect(chip, findsOneWidget);
+
+    // Tapping it opens the old note on top of the one being written.
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.text('제주도 여행 계획'), findsOneWidget);
+    expect(settings.noteOpenedAt(currentId), isNotNull);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    // Just opened, so no longer forgotten.
+    expect(find.textContaining('제주도 여행 계획 ·'), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() async {
+      // Let the editors' last writes finish before closing the database.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
       await db.close();
       await dir.delete(recursive: true);
     });

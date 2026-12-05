@@ -4,16 +4,20 @@ import 'package:uuid/uuid.dart';
 
 import 'hlc.dart';
 import 'models.dart';
+import 'note_history.dart';
 import 'settings_store.dart';
 
 /// All notes and folders, kept in memory and written through to the
 /// encrypted database on every change.
 class NoteRepository extends ChangeNotifier {
-  NoteRepository._(this._db, this._settings, this._clock);
+  NoteRepository._(this._db, this._settings, this._clock, this.history);
 
   final Database _db;
   final SettingsStore _settings;
   final HlcClock _clock;
+
+  /// Past versions of each note (local only), for the time machine.
+  final NoteHistory history;
   final _uuid = const Uuid();
 
   final Map<String, Note> _notes = {};
@@ -30,7 +34,8 @@ class NoteRepository extends ChangeNotifier {
       last: last == null ? null : Hlc.parse(last),
       wallClock: wallClock,
     );
-    final repo = NoteRepository._(db, settings, clock);
+    final repo = NoteRepository._(
+        db, settings, clock, await NoteHistory.open(db));
     for (final row in await db.query('notes', where: 'deleted = 0')) {
       final n = Note.fromRow(row);
       repo._notes[n.id] = n;
@@ -105,6 +110,7 @@ class NoteRepository extends ChangeNotifier {
     required String title,
     required String content,
     required String plainText,
+    String ink = '',
     String? folderId,
     bool pinned = false,
     DateTime? createdAt,
@@ -118,6 +124,7 @@ class NoteRepository extends ChangeNotifier {
       title: title,
       content: content,
       plainText: plainText,
+      ink: ink,
       pinned: pinned,
       createdAt: created,
       updatedAt: updatedAt ?? created,
@@ -167,7 +174,28 @@ class NoteRepository extends ChangeNotifier {
       hlc: (await _stamp()).toString(),
       deviceId: _settings.deviceId,
     );
-    await _writeNote(note);
+    await _writeNote(note, previous: old);
+    return note;
+  }
+
+  /// Goes back to an older version of a note. The current text is kept in
+  /// the history, so this can itself be undone, and the result syncs to the
+  /// other devices like any edit.
+  Future<Note?> restoreVersion(NoteVersion version) async {
+    final old = _notes[version.noteId];
+    if (old == null) return null;
+    if (version.sameText(old.title, old.content, old.ink)) return old;
+    final note = old.copyWith(
+      title: version.title,
+      content: version.content,
+      plainText: version.plainText,
+      ink: version.ink,
+      updatedAt: DateTime.now(),
+      hlc: (await _stamp()).toString(),
+      deviceId: _settings.deviceId,
+    );
+    await _writeNote(note,
+        previous: old, newVersion: true, restoredFrom: version.id);
     return note;
   }
 
@@ -184,9 +212,16 @@ class NoteRepository extends ChangeNotifier {
     await _writeNote(note);
   }
 
-  Future<void> _writeNote(Note note) async {
+  Future<void> _writeNote(
+    Note note, {
+    Note? previous,
+    bool newVersion = false,
+    int? restoredFrom,
+  }) async {
     await _db.insert('notes', note.toRow(),
         conflictAlgorithm: ConflictAlgorithm.replace);
+    await history.record(note,
+        previous: previous, newVersion: newVersion, restoredFrom: restoredFrom);
     if (note.deleted) {
       _notes.remove(note.id);
     } else {
@@ -277,6 +312,9 @@ class NoteRepository extends ChangeNotifier {
 
     for (final n in notes) {
       observe(n.hlc);
+      // Edits from other devices become versions too, tagged with the
+      // device that made them.
+      await history.record(n, previous: _notes[n.id]);
       if (n.deleted) {
         _notes.remove(n.id);
       } else {
